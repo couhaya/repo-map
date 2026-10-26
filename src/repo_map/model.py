@@ -28,6 +28,7 @@ class Import:
     file: str
     line: int
     scope: str  # qualified name of the enclosing module, class or function
+    target: str = ""  # absolute qualified name that `alias` is bound to; "" if unknown
 
 
 @dataclass(frozen=True)
