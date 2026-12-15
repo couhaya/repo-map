@@ -1,0 +1,5 @@
+schema: spec-driven
+context: |
+  Repo Map is a Python CLI with a static index built with Tree-sitter.
+  Impact reports compare two Git revisions and use the existing call graph.
+  JSON and the local HTML report use the same graph.
