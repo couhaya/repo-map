@@ -4,3 +4,5 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 impact*.html
+.DS_Store
+impact*.html
