@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from repo_map.impact import ImpactError, run_impact
 from repo_map.index import RepoIndex
 from repo_map.model import Reference, Symbol
-from repo_map.impact import run_impact, ImpactError
 
 
 class QueryError(Exception):

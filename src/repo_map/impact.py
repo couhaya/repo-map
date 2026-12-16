@@ -5,9 +5,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from repo_map.index import RepoIndex, iter_python_files, module_name, relative_file
-from repo_map.parser import parse_bytes
+from repo_map.index import RepoIndex
 from repo_map.model import Symbol
+from repo_map.parser import parse_bytes
 
 
 class ImpactError(Exception):
@@ -36,7 +36,7 @@ def run_git(git_root: Path, *args: str) -> str:
         )
         return res.stdout.strip()
     except subprocess.CalledProcessError as e:
-        raise ImpactError(e.stderr.strip() or e.stdout.strip() or str(e))
+        raise ImpactError(e.stderr.strip() or e.stdout.strip() or str(e)) from e
 
 
 def get_git_info(root_arg: Path) -> tuple[Path, str]:
@@ -48,8 +48,8 @@ def get_git_info(root_arg: Path) -> tuple[Path, str]:
     try:
         toplevel = run_git(search_dir, "rev-parse", "--show-toplevel")
         git_root = Path(toplevel)
-    except ImpactError:
-        raise RootError(f"--root is not inside a git repository: {root_arg}")
+    except ImpactError as e:
+        raise RootError(f"--root is not inside a git repository: {root_arg}") from e
 
     resolved_root = root_arg.resolve() if root_arg.exists() else root_arg
     try:
@@ -62,8 +62,8 @@ def get_git_info(root_arg: Path) -> tuple[Path, str]:
 def build_index_from_git(git_root: Path, rev: str, package_rel_path: str) -> RepoIndex:
     try:
         run_git(git_root, "rev-parse", "--verify", f"{rev}^{{commit}}")
-    except ImpactError:
-        raise RevisionError(f"unknown revision: {rev}")
+    except ImpactError as e:
+        raise RevisionError(f"unknown revision: {rev}") from e
 
     try:
         files_str = run_git(git_root, "ls-tree", "-r", "--name-only", rev, "--", package_rel_path)
@@ -98,13 +98,13 @@ def build_index_from_git(git_root: Path, rev: str, package_rel_path: str) -> Rep
         module = ".".join(mod_parts)
 
         index._modules.add(module)
-        from repo_map.symbols import collect_symbols
         from repo_map.imports import collect_imports
+        from repo_map.symbols import collect_symbols
 
         symbols = collect_symbols(tree.root_node, module, f)
         for symbol in symbols:
             index._symbols.setdefault(symbol.qualified_name, []).append(symbol)
-        
+
         is_init = Path(f).name == "__init__.py"
         index._imports.extend(collect_imports(tree.root_node, module, f, is_init))
         parsed.append((tree, module, f))
@@ -112,17 +112,21 @@ def build_index_from_git(git_root: Path, rev: str, package_rel_path: str) -> Rep
     index._build_bindings()
     for tree, module, f in parsed:
         from repo_map.calls import collect_calls
+
         for site in collect_calls(tree.root_node, module, f, index):
             index._calls_by_scope.setdefault(site.scope, []).append(site)
-    
+
     all_sites = [s for sites in index._calls_by_scope.values() for s in sites]
     from repo_map.graph import CallGraph
+
     index._graph = CallGraph.from_call_sites(all_sites)
     index._collect_references(all_sites)
     return index
 
 
-def parse_git_diff(git_root: Path, base: str, head: str, package_rel_path: str) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
+def parse_git_diff(
+    git_root: Path, base: str, head: str, package_rel_path: str
+) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
     try:
         diff_output = run_git(git_root, "diff", "-U0", base, head, "--", package_rel_path)
     except ImpactError:
@@ -137,6 +141,7 @@ def parse_git_diff(git_root: Path, base: str, head: str, package_rel_path: str) 
         if line.startswith("+++ b/"):
             current_file = line[6:]
         elif line.startswith("@@ "):
+            # Example: @@ -1,1 +1,2 @@ or @@ -20,1 +20,0 @@
             parts = line.split(" ")
             for p in parts:
                 if p.startswith("+"):
@@ -145,8 +150,8 @@ def parse_git_diff(git_root: Path, base: str, head: str, package_rel_path: str) 
                         current_line = int(rng[0])
                         count = int(rng[1]) if len(rng) > 1 and rng[1].isdigit() else 1
                         if current_file:
-                            for l in range(current_line, current_line + max(1, count)):
-                                changed_lines.setdefault(current_file, set()).add(l)
+                            for ln in range(current_line, current_line + max(1, count)):
+                                changed_lines.setdefault(current_file, set()).add(ln)
         elif line.startswith("+") and not line.startswith("+++"):
             if current_file:
                 added_lines.setdefault(current_file, set()).add(current_line)
@@ -170,14 +175,16 @@ def get_file_lines(git_root: Path, commit: str, file_path: str) -> list[str]:
         return []
 
 
-def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = None) -> dict[str, Any]:
+def run_impact(
+    root_arg: Path, base: str, head: str, html_path: Path | None = None
+) -> dict[str, Any]:
     git_root, rel_path = get_git_info(root_arg)
 
     for rev in (base, head):
         try:
             run_git(git_root, "rev-parse", "--verify", f"{rev}^{{commit}}")
-        except ImpactError:
-            raise RevisionError(f"unknown revision: {rev}")
+        except ImpactError as e:
+            raise RevisionError(f"unknown revision: {rev}") from e
 
     base_commit = run_git(git_root, "rev-parse", base)
     head_commit = run_git(git_root, "rev-parse", head)
@@ -235,7 +242,7 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
                 existing["change"] = change
                 existing["symbol"] = sym
             return
-        
+
         collected_nodes[key] = {
             "symbol": sym,
             "change": change,
@@ -269,8 +276,9 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
 
     while queue:
         sym, rev, depth, index = queue.pop(0)
-        if depth >= 2: continue
-        
+        if depth >= 2:
+            continue
+
         caller_names = sorted(index._graph.callers(sym.qualified_name))
         for caller_name in caller_names:
             caller_syms = sorted(index._symbols.get(caller_name, []), key=lambda s: (s.file, s.line))
@@ -291,7 +299,8 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
 
     while queue:
         sym, rev, depth, index = queue.pop(0)
-        if depth >= 2: continue
+        if depth >= 2:
+            continue
 
         caller_names = sorted(index._graph.callers(sym.qualified_name))
         for caller_name in caller_names:
@@ -304,7 +313,13 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
     # Sort deterministically
     sorted_items = sorted(
         collected_nodes.items(),
-        key=lambda item: (item[1]["depth"], item[1]["symbol"].file, item[1]["symbol"].line, item[0][0], item[0][1])
+        key=lambda item: (
+            item[1]["depth"],
+            item[1]["symbol"].file,
+            item[1]["symbol"].line,
+            item[0][0],
+            item[0][1],
+        ),
     )
 
     nodes_result = []
@@ -317,7 +332,7 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
     def get_snippet(sym: Symbol, change: str, revision: str) -> dict[str, Any]:
         commit = head_commit if revision == "head" else base_commit
         lines = get_cached_lines(commit, sym.file)
-        
+
         if change in {"added", "modified"} and revision == "head":
             file_added = added_lines_map.get(sym.file, set())
             matching_added = [ln for ln in sorted(file_added) if sym.line <= ln <= sym.end_line]
@@ -325,24 +340,26 @@ def run_impact(root_arg: Path, base: str, head: str, html_path: Path | None = No
                 s_line = matching_added[0]
                 text = lines[s_line - 1] if 0 <= s_line - 1 < len(lines) else ""
                 return {"line": s_line, "text": text}
-        
+
         s_line = sym.line
         text = lines[s_line - 1] if 0 <= s_line - 1 < len(lines) else ""
         return {"line": s_line, "text": text}
 
-    for key, info in sorted_items:
+    for _key, info in sorted_items:
         sym = info["symbol"]
-        nodes_result.append({
-            "id": info["id"],
-            "qualified_name": sym.qualified_name,
-            "kind": sym.kind,
-            "change": info["change"],
-            "revision": info["revision"],
-            "file": sym.file,
-            "line": sym.line,
-            "depth": info["depth"],
-            "snippet": get_snippet(sym, info["change"], info["revision"]),
-        })
+        nodes_result.append(
+            {
+                "id": info["id"],
+                "qualified_name": sym.qualified_name,
+                "kind": sym.kind,
+                "change": info["change"],
+                "revision": info["revision"],
+                "file": sym.file,
+                "line": sym.line,
+                "depth": info["depth"],
+                "snippet": get_snippet(sym, info["change"], info["revision"]),
+            }
+        )
 
     edges_list = []
     seen_edges = set()
@@ -386,10 +403,17 @@ def generate_html_report(data: dict[str, Any], html_path: Path) -> None:
     <title>Repo Map Impact Report</title>
     <style>
         body {{ font-family: -apple-system, sans-serif; margin: 0; padding: 20px; background: #f5f7fa; color: #333; }}
-        .header {{ background: #fff; padding: 15px 20px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }}
+        .header {{
+            background: #fff; padding: 15px 20px; border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 20px;
+            display: flex; justify-content: space-between; align-items: center;
+        }}
         .meta {{ font-size: 13px; color: #666; }}
         .container {{ display: flex; gap: 20px; }}
-        .panel {{ background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 20px; }}
+        .panel {{
+            background: #fff; border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 20px;
+        }}
         .graph-panel {{ flex: 2; min-height: 500px; }}
         .details-panel {{ flex: 1; }}
         .controls {{ margin-bottom: 15px; display: flex; gap: 10px; align-items: center; }}
@@ -404,12 +428,18 @@ def generate_html_report(data: dict[str, Any], html_path: Path) -> None:
         .node.removed rect {{ fill: #fffaf0; stroke: #feebc8; }}
         .node text {{ font-size: 12px; fill: #24292e; font-family: monospace; }}
         .edge-path {{ stroke: #d1d5db; stroke-width: 1.5px; fill: none; marker-end: url(#arrow); }}
-        .badge {{ display: inline-block; padding: 2px 6px; font-size: 11px; font-weight: bold; border-radius: 3px; text-transform: uppercase; }}
+        .badge {{
+            display: inline-block; padding: 2px 6px; font-size: 11px;
+            font-weight: bold; border-radius: 3px; text-transform: uppercase;
+        }}
         .badge.modified {{ background: #fed7d7; color: #9b2c2c; }}
         .badge.added {{ background: #c6f6d5; color: #22543d; }}
         .badge.context {{ background: #e2e8f0; color: #4a5568; }}
         .badge.removed {{ background: #feebc8; color: #744210; }}
-        pre {{ background: #f6f8fa; padding: 10px; border-radius: 4px; overflow-x: auto; font-family: monospace; font-size: 12px; }}
+        pre {{
+            background: #f6f8fa; padding: 10px; border-radius: 4px;
+            overflow-x: auto; font-family: monospace; font-size: 12px;
+        }}
         .empty-state {{ text-align: center; color: #666; padding: 50px; font-style: italic; }}
     </style>
 </head>
@@ -440,13 +470,21 @@ def generate_html_report(data: dict[str, Any], html_path: Path) -> None:
         function setDepth(depth) {{
             document.getElementById('btn-depth-1').classList.toggle('active', depth === 1);
             document.getElementById('btn-depth-2').classList.toggle('active', depth === 2);
-            document.querySelectorAll('.node-group').forEach(el => el.style.display = parseInt(el.getAttribute('data-depth')) <= depth ? '' : 'none');
-            document.querySelectorAll('.edge-path').forEach(el => el.style.display = (parseInt(el.getAttribute('data-from-depth')) <= depth && parseInt(el.getAttribute('data-to-depth')) <= depth) ? '' : 'none');
+            document.querySelectorAll('.node-group').forEach(el =>
+                el.style.display = parseInt(el.getAttribute('data-depth')) <= depth ? '' : 'none'
+            );
+            document.querySelectorAll('.edge-path').forEach(el =>
+                el.style.display = (
+                    parseInt(el.getAttribute('data-from-depth')) <= depth &&
+                    parseInt(el.getAttribute('data-to-depth')) <= depth
+                ) ? '' : 'none'
+            );
         }}
         function selectNode(nodeId) {{
             const node = nodesData.find(n => n.id === nodeId);
             if (!node) return;
-            const snippetLineDiff = node.snippet.line !== node.line ? ` &mdash; <span style="color: #d97706;">Snippet Line ${{node.snippet.line}} (differs from def line ${{node.line}})</span>` : '';
+            const snippetLineDiff = node.snippet.line !== node.line ?
+                ` &mdash; <span style="color: #d97706;">Snippet Line ${{node.snippet.line}} (differs from def line ${{node.line}})</span>` : '';
             document.getElementById('details').innerHTML = `
                 <p><strong>Qualified Name:</strong><br><code>${{node.qualified_name}}</code></p>
                 <p><strong>Kind:</strong> ${{node.kind}}</p>
@@ -457,7 +495,9 @@ def generate_html_report(data: dict[str, Any], html_path: Path) -> None:
                 <pre><code>${{escapeHtml(node.snippet.text)}}</code></pre>
             `;
         }}
-        function escapeHtml(str) {{ return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }}
+        function escapeHtml(str) {{
+            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }}
     </script>
 </body>
 </html>
@@ -467,24 +507,41 @@ def generate_html_report(data: dict[str, Any], html_path: Path) -> None:
 
 def render_svg_graph(data: dict[str, Any]) -> str:
     nodes = data["nodes"]
-    if not nodes: return '<div class="empty-state">No changes detected.</div>'
+    if not nodes:
+        return '<div class="empty-state">No changes detected.</div>'
     node_map = {n["id"]: n for n in nodes}
     by_depth = {0: [], 1: [], 2: []}
-    for n in nodes: by_depth.setdefault(n["depth"], []).append(n)
+    for n in nodes:
+        by_depth.setdefault(n["depth"], []).append(n)
     coords = {}
     y_start = 50
     for depth in sorted(by_depth.keys()):
         for i, node in enumerate(by_depth[depth]):
             coords[node["id"]] = (80 + depth * 200, y_start + i * 80)
-    svg_parts = ['<svg viewBox="0 0 600 450">', '<defs><marker id="arrow" viewBox="0 0 10 10" refX="15" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9ca3af"/></marker></defs>']
+    svg_parts = [
+        '<svg viewBox="0 0 600 450">',
+        '<defs><marker id="arrow" viewBox="0 0 10 10" refX="15" refY="5" '
+        'markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+        '<path d="M 0 0 L 10 5 L 0 10 z" fill="#9ca3af"/></marker></defs>',
+    ]
     for edge in data["edges"]:
         f, t = edge["from"], edge["to"]
         if f in coords and t in coords:
-            fx, fy = coords[f]; tx, ty = coords[t]
-            svg_parts.append(f'<path class="edge-path" data-from-depth="{node_map[f]["depth"]}" data-to-depth="{node_map[t]["depth"]}" d="M {fx} {fy + 20} L {tx} {ty - 20}" />')
+            fx, fy = coords[f]
+            tx, ty = coords[t]
+            svg_parts.append(
+                f'<path class="edge-path" data-from-depth="{node_map[f]["depth"]}" '
+                f'data-to-depth="{node_map[t]["depth"]}" d="M {fx} {fy + 20} L {tx} {ty - 20}" />'
+            )
     for node in nodes:
-        nid = node["id"]; x, y = coords[nid]
+        nid = node["id"]
+        x, y = coords[nid]
         short_name = node["qualified_name"].split(".")[-1][:22]
-        svg_parts.append(f'<g class="node-group" data-depth="{node["depth"]}" onclick="selectNode(\'{nid}\')"><g class="node {node["change"]}" transform="translate({x - 70}, {y - 20})"><rect width="140" height="40" /><text x="12" y="18">[{node["change"].upper()}]</text><text x="12" y="32">{short_name}</text></g></g>')
-    svg_parts.append('</svg>')
+        svg_parts.append(
+            f'<g class="node-group" data-depth="{node["depth"]}" onclick="selectNode(\'{nid}\')">'
+            f'<g class="node {node["change"]}" transform="translate({x - 70}, {y - 20})">'
+            f'<rect width="140" height="40" /><text x="12" y="18">[{node["change"].upper()}]</text>'
+            f'<text x="12" y="32">{short_name}</text></g></g>'
+        )
+    svg_parts.append("</svg>")
     return "\n".join(svg_parts)
