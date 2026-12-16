@@ -279,3 +279,39 @@ def test_fastapi_removed_definition():
         1,
     )
     assert {"from": caller["id"], "to": removed["id"]} in data["edges"]
+
+
+def test_regression_removed_base_context(revisions):
+    """
+    Regression test for REVIEW.md:
+    1. Callers of removed definitions must be searched in BASE graph.
+    2. Snippets for BASE nodes (removed and their context callers) must be read from BASE.
+    """
+    data = report(*revisions)
+
+    # 'removed' exists in BASE, missing in HEAD.
+    # 'uses_removed' exists in both, but in BASE it calls 'removed'.
+
+    # 1. Check removed node (depth 0)
+    rem = node_for(data, "removed", "base")
+    assert rem["change"] == "removed"
+    assert rem["revision"] == "base"
+    # Snippet must be from BASE (where 'def removed():' is at line 10)
+    assert rem["snippet"]["text"] == "def removed():"
+
+    # 2. Check its caller in BASE (depth 1)
+    # If the system incorrectly used HEAD graph, 'uses_removed' wouldn't be found
+    # because 'removed' doesn't exist in the HEAD graph.
+    caller = node_for(data, "uses_removed", "base")
+    assert caller["change"] == "context"
+    assert caller["revision"] == "base"
+    assert caller["depth"] == 1
+
+    # 3. Check edge revision consistency
+    # edge: from (uses_removed@base) to (removed@base)
+    assert {"from": caller["id"], "to": rem["id"]} in data["edges"]
+
+    # 4. Check snippet for BASE context node
+    # Header should be from BASE revision
+    assert caller["snippet"]["text"] == "def uses_removed():"
+
