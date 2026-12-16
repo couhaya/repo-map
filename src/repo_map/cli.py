@@ -8,10 +8,11 @@ from typing import Any
 
 from repo_map.index import RepoIndex
 from repo_map.model import Reference, Symbol
+from repo_map.impact import run_impact, ImpactError
 
 
 class QueryError(Exception):
-    pass
+    code = 1
 
 
 def symbol_json(symbol: Symbol) -> dict[str, Any]:
@@ -141,21 +142,32 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("target")
     command.set_defaults(run=run_path)
 
+    command = commands.add_parser(
+        "impact", parents=[common], help="analyze impact of changes between two revisions"
+    )
+    command.add_argument("--base", required=True, help="base git revision")
+    command.add_argument("--head", required=True, help="head git revision")
+    command.add_argument("--html", type=Path, help="path to output HTML report")
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not args.root.is_dir():
-        parser.error(f"--root is not a directory: {args.root}")
 
     try:
-        index = RepoIndex.build(args.root.resolve())
-        result = args.run(index, args)
-    except QueryError as error:
+        if args.command == "impact":
+            result = run_impact(args.root, args.base, args.head, args.html)
+        else:
+            if not args.root.is_dir():
+                parser.error(f"--root is not a directory: {args.root}")
+            index = RepoIndex.build(args.root.resolve())
+            result = args.run(index, args)
+    except (QueryError, ImpactError) as error:
+        code = getattr(error, "code", 1)
         print(f"repo-map: {error}", file=sys.stderr)
-        return 1
+        return code
     except NotImplementedError as error:
         print(f"repo-map: not implemented yet: {error}", file=sys.stderr)
         return 1

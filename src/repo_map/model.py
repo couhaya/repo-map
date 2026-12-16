@@ -15,9 +15,10 @@ Resolution = Literal["internal", "external", "unresolved"]
 class Symbol:
     qualified_name: str  # fastapi.applications.FastAPI.openapi
     kind: SymbolKind
-    file: str  # path relative to the parent of --root: fastapi/applications.py
+    file: str  # path relative to the parent of root: fastapi/applications.py
     line: int  # 1-based
     is_async: bool = False
+    end_line: int = 0  # 1-based end line
 
 
 @dataclass(frozen=True)
