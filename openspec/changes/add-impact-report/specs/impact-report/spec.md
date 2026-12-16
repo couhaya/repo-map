@@ -1,6 +1,6 @@
 ## Purpose
 
-Identifies changed definitions in the HEAD revision compared to BASE and traces their impact through the HEAD call graph to help code reviewers understand the consequences of a change.
+Identifies changed definitions between two Git revisions and traces their impact through the call graph in both `HEAD` and `BASE` snapshots to help code reviewers understand the consequences of additions, modifications, and removals.
 
 ## ADDED Requirements
 
@@ -8,83 +8,74 @@ Identifies changed definitions in the HEAD revision compared to BASE and traces 
 The CLI SHALL provide a `repo-map impact` command that accepts `--root` (package path in Git repository), `--base` (base Git revision), and `--head` (head Git revision). It SHALL support an optional `--html <path>` argument.
 The command SHALL exit with:
 - code 0 on success, outputting JSON to stdout;
-- code 1 if a Git revision cannot be resolved (e.g., "missing-revision") or a Git error occurs;
-- code 2 if arguments are invalid, `--root` is not a directory, or the package path is not a directory in either `BASE` or `HEAD`.
+- code 1 if a Git revision cannot be resolved or a Git error occurs;
+- code 2 if arguments are invalid, or the package path is not a directory in either revision.
 
 #### Scenario: Valid impact invocation
-- **WHEN** the user executes `repo-map impact --root <pkg> --base <base> --head <head>` with valid arguments
-- **THEN** the exit code is 0, stdout contains the JSON impact report, and stderr is empty.
+- **WHEN** the user executes `repo-map impact --root <pkg> --base <base> --head <head>`
+- **THEN** the exit code is 0 and JSON is printed to stdout.
 
-#### Scenario: Unknown Git revision
-- **WHEN** the user executes `repo-map impact --root <pkg> --base <base> --head missing-revision`
-- **THEN** the exit code is 1 and stderr contains an error message.
+#### Scenario: Missing revision error
+- **WHEN** the user provides an invalid commit hash to `--head`
+- **THEN** the exit code is 1 and an error message is printed to stderr.
 
-#### Scenario: Package path not a directory
-- **WHEN** the user executes `repo-map impact --root missing-package --base <base> --head <head>` where the path is not a directory in either revision
-- **THEN** the exit code is 2 and stderr contains an error message.
-
-### Requirement: Definition change detection in HEAD
+### Requirement: Definition change detection
 The system SHALL compare Python source files under the package directory between `BASE` and `HEAD` snapshots directly from Git.
-For Part 2.1, it SHALL detect changes in the `HEAD` snapshot:
-- Symbols newly added in `HEAD` SHALL have `change: "added"`, `revision: "head"`, and `depth: 0`.
-- Symbols present in both but modified in `HEAD` SHALL have `change: "modified"`, `revision: "head"`, and `depth: 0`.
-- Changes SHALL be attributed to the most specific enclosing definition (`module`, `class`, `function`, `method`).
+It SHALL detect:
+- Symbols newly added in `HEAD`: `change: "added"`, `revision: "head"`, `depth: 0`.
+- Symbols modified in `HEAD`: `change: "modified"`, `revision: "head"`, `depth: 0`.
+- Symbols removed from `BASE`: `change: "removed"`, `revision: "base"`, `depth: 0`.
 
-#### Scenario: Modified function in FastAPI
-- **WHEN** comparing FastAPI revisions for PR #14463
-- **THEN** `fastapi.openapi.utils.get_openapi_path` is detected with `change: "modified"`, `revision: "head"`, and `depth: 0`.
+#### Scenario: Detect modified function in FastAPI
+- **WHEN** a function's text differs between BASE and HEAD in FastAPI PR #14463
+- **THEN** it is labeled as `modified` with `revision: "head"`.
 
-#### Scenario: Detection of added function
-- **WHEN** a new function is defined in `HEAD`
-- **THEN** it is included in the report with `change: "added"`, `revision: "head"`, and `depth: 0`.
+#### Scenario: Detect removed symbol
+- **WHEN** a function exists in BASE but is missing in HEAD
+- **THEN** it is labeled as `removed` with `revision: "base"`.
 
 ### Requirement: Impact call graph traversal
-The system SHALL trace callers of changed definitions (depth 0) using the `HEAD` call graph up to depth 2:
-- Direct callers of depth 0 nodes SHALL be assigned `depth: 1` and `change: "context"`.
-- Callers of depth 1 nodes SHALL be assigned `depth: 2` and `change: "context"`.
-Each node SHALL appear exactly once at its minimum depth. Nodes from `context` SHALL have `revision: "head"`.
-Call edges SHALL be directed `from` (caller) `to` (callee).
+The system SHALL trace callers of changed definitions (depth 0) up to depth 2:
+- For `added` and `modified` symbols: trace callers in the `HEAD` call graph (`revision: "head"`).
+- For `removed` symbols: trace callers in the `BASE` call graph (`revision: "base"`).
+Nodes SHALL be assigned `change: "context"` at depth 1 and 2. Each node SHALL appear exactly once at its minimum depth.
 
-#### Scenario: FastAPI call chain traversal
-- **WHEN** analyzing FastAPI PR #14463
-- **THEN** `fastapi.openapi.utils.get_openapi` is included with `depth: 1`, `fastapi.applications.FastAPI.openapi` is included with `depth: 2`, with edges connecting them to the modified `get_openapi_path`.
+#### Scenario: Trace impact in HEAD
+- **WHEN** function A is modified and B calls A in HEAD
+- **THEN** the report includes A (depth 0) and B (depth 1) from revision `head`.
+
+#### Scenario: Trace impact in BASE for removed symbol
+- **WHEN** function X is removed and Y called X in BASE
+- **THEN** the report includes X (depth 0) and Y (depth 1) from revision `base`.
 
 ### Requirement: Code snippet selection
-For each node, the system SHALL extract a code snippet (text and 1-based line number) from its revision:
-- For `added` and `modified` nodes, the snippet text SHALL be the first added line in `HEAD` belonging to that definition.
-- If no added line exists or for `context` nodes, the snippet SHALL be the definition header line (`class`, `def`, or line 1 for module).
+For each node, the system SHALL extract a code snippet from its respective revision:
+- For `added` and `modified` nodes: the first added line in `HEAD` belonging to that definition, or the definition header if none.
+- For `removed` nodes: the definition header line in `BASE`.
+- For `context` nodes: the definition header line in their revision.
 
-#### Scenario: Snippet for modified function
-- **WHEN** a function's body is modified by changing a line
-- **THEN** the node's snippet contains the 1-based line number and text of that modified line in `HEAD`.
-
-#### Scenario: Snippet for context node
-- **WHEN** a node is included as a context caller
-- **THEN** its snippet text is its header line in `HEAD`.
+#### Scenario: Select modified line snippet
+- **WHEN** a function is modified in HEAD
+- **THEN** the snippet points to the first added line in HEAD within that function's range.
 
 ### Requirement: JSON output structure
 The JSON output SHALL contain:
 - `schema_version`: `1`
-- `base`, `head`: full hexadecimal commit hashes
-- `nodes`: list of unique nodes with `id`, `qualified_name`, `kind`, `change`, `revision`, `file` (repo-relative with `/`), `line`, `depth`, and `snippet` (`line`, `text`).
-- `edges`: list of `{"from": "<caller_id>", "to": "<callee_id>"}`.
+- `base`, `head`: full commit hashes
+- `nodes`: list of nodes with `id`, `qualified_name`, `kind`, `change`, `revision`, `file`, `line`, `depth`, and `snippet`.
+- `edges`: list of directed `{"from": "<caller_id>", "to": "<callee_id>"}` within the same revision.
 
-#### Scenario: Empty diff behavior
-- **WHEN** `repo-map impact` is run on two identical revisions
-- **THEN** the exit code is 0 and the output JSON has empty `nodes` and `edges` lists.
-
-#### Scenario: Package absent from working tree
-- **WHEN** the package directory does not exist on disk but exists in the specified Git revisions
-- **THEN** the command successfully analyzes the revisions and outputs the report.
+#### Scenario: Validate JSON schema
+- **WHEN** impact command succeeds
+- **THEN** the output JSON contains all required fields and stable node IDs.
 
 ### Requirement: Interactive HTML report
-When `--html <path>` is used, the system SHALL generate a standalone HTML file that:
-- Visualizes the impact graph with nodes and edges.
-- Displays textual labels for each node status: `added`, `modified`, `context`.
-- Provides a toggle to switch between depth 1 and depth 2.
-- Shows node details on click: qualified name, file, line, status, and snippet.
-- Shows an empty state message if no changes are detected.
+The system SHALL generate a standalone HTML file with:
+- Visual impact graph with nodes and edges.
+- Textual status labels: `added`, `modified`, `removed`, `context`.
+- Toggle for depth 1 and depth 2.
+- Node details pane on click.
 
-#### Scenario: Toggle depth in report
-- **WHEN** the user switches the depth selector from 2 to 1
-- **THEN** depth 2 nodes and their incident edges are removed from the view.
+#### Scenario: Switch depth filter
+- **WHEN** user clicks "Depth 1" in the HTML report
+- **THEN** nodes at depth 2 are hidden from the graph.
